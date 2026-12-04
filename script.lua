@@ -11,14 +11,15 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- === НАСТРОЙКИ ===
 local TOGGLE_KEY = Enum.KeyCode.F -- Клавиша бинда
 local ENABLED = false             -- При запуске выключен
-local CLICK_COOLDOWN = 0.2        -- Задержка между кликами (сек)
-local SEARCH_INTERVAL = 0.4       -- Как часто искать мини-игру, если она закрыта (сек)
+local LEAD_TIME = 0.06            -- Упреждение в секундах (0.06 = 60 мс)
+local CLICK_COOLDOWN = 0.25       -- Защита от двойного клика за один проход
+local SEARCH_INTERVAL = 0.4       -- Интервал поиска мини-игры, пока она закрыта
 
 local lastClickTime = 0
 local lastSearchTime = 0
 local cachedData = nil
 
--- Мини-кнопка управления на экране
+-- === ИНТЕРФЕЙС УПРАВЛЕНИЯ ===
 local controlGui = Instance.new("ScreenGui")
 controlGui.Name = "AutoPressControl"
 controlGui.ResetOnSpawn = false
@@ -30,21 +31,82 @@ if not ok then
     controlGui.Parent = PlayerGui
 end
 
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 185, 0, 66)
+mainFrame.Position = UDim2.new(0.5, -92, 0.05, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+mainFrame.BackgroundTransparency = 0.15
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = controlGui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 8)
+frameCorner.Parent = mainFrame
+
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(0, 150, 0, 36)
-toggleBtn.Position = UDim2.new(0.5, -75, 0.05, 0)
+toggleBtn.Size = UDim2.new(1, -10, 0, 30)
+toggleBtn.Position = UDim2.new(0, 5, 0, 5)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 45, 45)
 toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 14
+toggleBtn.TextSize = 13
 toggleBtn.Text = "[" .. TOGGLE_KEY.Name .. "] Auto-Press: ВЫКЛ"
-toggleBtn.Active = true
-toggleBtn.Draggable = true
-toggleBtn.Parent = controlGui
+toggleBtn.Parent = mainFrame
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 8)
-corner.Parent = toggleBtn
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 6)
+btnCorner.Parent = toggleBtn
+
+local leadLabel = Instance.new("TextLabel")
+leadLabel.Size = UDim2.new(0, 115, 0, 22)
+leadLabel.Position = UDim2.new(0, 8, 0, 39)
+leadLabel.BackgroundTransparency = 1
+leadLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+leadLabel.Font = Enum.Font.Gotham
+leadLabel.TextSize = 12
+leadLabel.TextXAlignment = Enum.TextXAlignment.Left
+leadLabel.Text = string.format("Упреждение: %.2fс", LEAD_TIME)
+leadLabel.Parent = mainFrame
+
+local minusBtn = Instance.new("TextButton")
+minusBtn.Size = UDim2.new(0, 24, 0, 22)
+minusBtn.Position = UDim2.new(1, -56, 0, 39)
+minusBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+minusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minusBtn.Font = Enum.Font.GothamBold
+minusBtn.TextSize = 14
+minusBtn.Text = "-"
+minusBtn.Parent = mainFrame
+
+local minusCorner = Instance.new("UICorner")
+minusCorner.CornerRadius = UDim.new(0, 5)
+minusCorner.Parent = minusBtn
+
+local plusBtn = Instance.new("TextButton")
+plusBtn.Size = UDim2.new(0, 24, 0, 22)
+plusBtn.Position = UDim2.new(1, -29, 0, 39)
+plusBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+plusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.TextSize = 14
+plusBtn.Text = "+"
+plusBtn.Parent = mainFrame
+
+local plusCorner = Instance.new("UICorner")
+plusCorner.CornerRadius = UDim.new(0, 5)
+plusCorner.Parent = plusBtn
+
+-- Настройка упреждения кнопками на экране
+minusBtn.MouseButton1Click:Connect(function()
+    LEAD_TIME = math.clamp(LEAD_TIME - 0.01, 0, 0.30)
+    leadLabel.Text = string.format("Упреждение: %.2fс", LEAD_TIME)
+end)
+
+plusBtn.MouseButton1Click:Connect(function()
+    LEAD_TIME = math.clamp(LEAD_TIME + 0.01, 0, 0.30)
+    leadLabel.Text = string.format("Упреждение: %.2fс", LEAD_TIME)
+end)
 
 local function toggleScript()
     ENABLED = not ENABLED
@@ -62,7 +124,7 @@ local function toggleScript()
         StarterGui:SetCore("SendNotification", {
             Title = "Auto-Press",
             Text = ENABLED and "Скрипт ВКЛЮЧЕН" or "Скрипт ВЫКЛЮЧЕН",
-            Duration = 1.5
+            Duration = 1.2
         })
     end)
 end
@@ -76,7 +138,7 @@ end)
 
 toggleBtn.MouseButton1Click:Connect(toggleScript)
 
--- Проверка, виден ли элемент на экране (учитывая скрытых родителей)
+-- === ЛОГИКА МИНИ-ИГРЫ ===
 local function isVisibleOnScreen(obj)
     if not obj or not obj.Parent then return false end
     local current = obj
@@ -97,7 +159,7 @@ local function clickPressButton(btn)
     local y = btn.AbsolutePosition.Y + (btn.AbsoluteSize.Y / 2) + inset.Y
 
     VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-    task.wait(0.02)
+    RunService.Heartbeat:Wait()
     VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
 end
 
@@ -105,7 +167,6 @@ local function isGreenColor(color)
     return color.G > 0.45 and color.G > (color.R * 1.25) and color.G > (color.B * 1.25)
 end
 
--- Поиск элементов (вызывается редко, только пока мини-игра не найдена)
 local function findMinigameData()
     local pressBtn = nil
 
@@ -155,15 +216,14 @@ local function findMinigameData()
         btn = pressBtn,
         green = greenZone,
         candidates = filteredCandidates,
-        cursor = nil
+        cursor = nil,
+        prevX = nil
     }
 end
 
--- Легкий цикл без перебора интерфейса
-RunService.Heartbeat:Connect(function()
+RunService.Heartbeat:Connect(function(dt)
     if not ENABLED then return end
 
-    -- Если элементы еще не найдены, ищем с задержкой, чтобы не грузить FPS
     if not cachedData then
         if tick() - lastSearchTime < SEARCH_INTERVAL then return end
         lastSearchTime = tick()
@@ -171,20 +231,19 @@ RunService.Heartbeat:Connect(function()
         return
     end
 
-    -- Проверяем, не закрылась ли мини-игра
     if not isVisibleOnScreen(cachedData.btn) or not isVisibleOnScreen(cachedData.green) then
         cachedData = nil
         return
     end
 
-    -- Определяем, какой из кандидатов двигается (бегунок)
     if not cachedData.cursor then
         for cand, prevX in pairs(cachedData.candidates) do
             if cand and cand.Parent then
                 local currX = cand.AbsolutePosition.X
                 if math.abs(currX - prevX) > 0.1 then
                     cachedData.cursor = cand
-                    break
+                    cachedData.prevX = currX
+                    return
                 end
                 cachedData.candidates[cand] = currX
             end
@@ -192,18 +251,21 @@ RunService.Heartbeat:Connect(function()
         return
     end
 
-    -- Быстрая проверка попадания в зеленую зону
-    if tick() - lastClickTime < CLICK_COOLDOWN then return end
-
     local cursor = cachedData.cursor
     local green = cachedData.green
 
-    local cursorCenter = cursor.AbsolutePosition.X + (cursor.AbsoluteSize.X / 2)
-    local greenLeft = green.AbsolutePosition.X
-    local greenRight = green.AbsolutePosition.X + green.AbsoluteSize.X
+    local currX = cursor.AbsolutePosition.X
+    local velocity = (currX - cachedData.prevX) / math.max(dt, 0.001)
+    cachedData.prevX = currX
 
-    if cursorCenter >= greenLeft and cursorCenter <= greenRight then
-        lastClickTime = tick()
-        task.spawn(clickPressButton, cachedData.btn)
-    end
-end)
+    -- Игнорируем, если бегунок стоит на месте
+    if math.abs(velocity) < 15 then return end
+    if tick() - lastClickTime < CLICK_COOLDOWN then return end
+
+    local cursorCenter = currX + (cursor.AbsoluteSize.X / 2)
+    local predictedCenter = cursorCenter + (velocity * LEAD_TIME)
+
+    local greenLeft = green.AbsolutePosition.X
+    local greenWidth = green.AbsoluteSize.X
+    local greenCenter = greenLeft + (greenWidth / 2)
+        
