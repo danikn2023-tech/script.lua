@@ -11,8 +11,8 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- === НАСТРОЙКИ ===
 local TOGGLE_KEY = Enum.KeyCode.F -- Клавиша бинда
 local ENABLED = false             -- При запуске выключен
-local LEAD_TIME = 0.06            -- Упреждение в секундах (0.06 = 60 мс)
-local CLICK_COOLDOWN = 0.25       -- Защита от двойного клика за один проход
+local LEAD_TIME = 0.06            -- Упреждение в секундах (настраивается кнопками - / +)
+local CLICK_COOLDOWN = 0.35       -- Задержка между кликами (защита от двойного нажатия за ход)
 local SEARCH_INTERVAL = 0.4       -- Интервал поиска мини-игры, пока она закрыта
 
 local lastClickTime = 0
@@ -97,7 +97,6 @@ local plusCorner = Instance.new("UICorner")
 plusCorner.CornerRadius = UDim.new(0, 5)
 plusCorner.Parent = plusBtn
 
--- Настройка упреждения кнопками на экране
 minusBtn.MouseButton1Click:Connect(function()
     LEAD_TIME = math.clamp(LEAD_TIME - 0.01, 0, 0.30)
     leadLabel.Text = string.format("Упреждение: %.2fс", LEAD_TIME)
@@ -138,7 +137,7 @@ end)
 
 toggleBtn.MouseButton1Click:Connect(toggleScript)
 
--- === ЛОГИКА МИНИ-ИГРЫ ===
+-- === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
 local function isVisibleOnScreen(obj)
     if not obj or not obj.Parent then return false end
     local current = obj
@@ -153,6 +152,53 @@ local function isVisibleOnScreen(obj)
     return current == PlayerGui
 end
 
+-- Проверяем, что сейчас именно наш ход, а не ход противника
+local function isMyTurn(btn, textObj, container)
+    if not isVisibleOnScreen(btn) then return false end
+
+    -- 1. Текст на самой кнопке должен оставаться "Press!" или "Press"
+    if textObj and textObj.Parent then
+        local cleanText = string.lower(textObj.Text):gsub("%s+", "")
+        if cleanText ~= "press!" and cleanText ~= "press" then
+            return false
+        end
+    end
+
+    -- 2. Кнопка не должна быть затемнена, выключена или перекрашена в серый
+    if btn:IsA("GuiObject") then
+        if btn.BackgroundTransparency > 0.35 then
+            return false
+        end
+        local c = btn.BackgroundColor3
+        local isGrey = math.abs(c.R - c.G) < 0.08 and math.abs(c.G - c.B) < 0.08 and c.R < 0.75
+        if isGrey then
+            return false
+        end
+    end
+    if btn:IsA("GuiButton") and not btn.Active then
+        return false
+    end
+
+    -- 3. Проверяем подписи вокруг шкалы на фразы о ходе соперника
+    if container and container.Parent then
+        for _, obj in ipairs(container:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Visible then
+                local txt = string.lower(obj.Text)
+                if string.find(txt, "opponent's turn")
+                    or string.find(txt, "rival's turn")
+                    or string.find(txt, "enemy's turn")
+                    or string.find(txt, "their turn")
+                    or string.find(txt, "not your turn")
+                    or string.find(txt, "wait for") then
+                    return false
+                end
+            end
+        end
+    end
+
+    return true
+end
+
 local function clickPressButton(btn)
     local inset = GuiService:GetGuiInset()
     local x = btn.AbsolutePosition.X + (btn.AbsoluteSize.X / 2)
@@ -164,108 +210,4 @@ local function clickPressButton(btn)
 end
 
 local function isGreenColor(color)
-    return color.G > 0.45 and color.G > (color.R * 1.25) and color.G > (color.B * 1.25)
-end
-
-local function findMinigameData()
-    local pressBtn = nil
-
-    for _, obj in ipairs(PlayerGui:GetDescendants()) do
-        if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and not obj:IsDescendantOf(controlGui) then
-            local cleanText = string.lower(obj.Text):gsub("%s+", "")
-            if (cleanText == "press!" or cleanText == "press") and isVisibleOnScreen(obj) then
-                pressBtn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton") or obj
-                break
-            end
-        end
-    end
-
-    if not pressBtn then return nil end
-
-    local container = pressBtn.Parent
-    if container and container.Parent and container.Parent:IsA("GuiObject") then
-        container = container.Parent
-    end
-
-    local greenZone = nil
-    local candidates = {}
-
-    for _, obj in ipairs(container:GetDescendants()) do
-        if obj:IsA("GuiObject") and obj ~= pressBtn and not obj:IsDescendantOf(pressBtn) and obj.Visible then
-            if obj:IsA("Frame") and isGreenColor(obj.BackgroundColor3) and obj.AbsoluteSize.X > 15 and obj.AbsoluteSize.Y > 5 then
-                greenZone = obj
-            elseif obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.X <= 25 and obj.AbsoluteSize.Y >= 10 then
-                table.insert(candidates, obj)
-            end
-        end
-    end
-
-    if not greenZone or #candidates == 0 then return nil end
-
-    local greenCenterY = greenZone.AbsolutePosition.Y + (greenZone.AbsoluteSize.Y / 2)
-    local filteredCandidates = {}
-
-    for _, cand in ipairs(candidates) do
-        local candCenterY = cand.AbsolutePosition.Y + (cand.AbsoluteSize.Y / 2)
-        if math.abs(candCenterY - greenCenterY) < 30 then
-            filteredCandidates[cand] = cand.AbsolutePosition.X
-        end
-    end
-
-    return {
-        btn = pressBtn,
-        green = greenZone,
-        candidates = filteredCandidates,
-        cursor = nil,
-        prevX = nil
-    }
-end
-
-RunService.Heartbeat:Connect(function(dt)
-    if not ENABLED then return end
-
-    if not cachedData then
-        if tick() - lastSearchTime < SEARCH_INTERVAL then return end
-        lastSearchTime = tick()
-        cachedData = findMinigameData()
-        return
-    end
-
-    if not isVisibleOnScreen(cachedData.btn) or not isVisibleOnScreen(cachedData.green) then
-        cachedData = nil
-        return
-    end
-
-    if not cachedData.cursor then
-        for cand, prevX in pairs(cachedData.candidates) do
-            if cand and cand.Parent then
-                local currX = cand.AbsolutePosition.X
-                if math.abs(currX - prevX) > 0.1 then
-                    cachedData.cursor = cand
-                    cachedData.prevX = currX
-                    return
-                end
-                cachedData.candidates[cand] = currX
-            end
-        end
-        return
-    end
-
-    local cursor = cachedData.cursor
-    local green = cachedData.green
-
-    local currX = cursor.AbsolutePosition.X
-    local velocity = (currX - cachedData.prevX) / math.max(dt, 0.001)
-    cachedData.prevX = currX
-
-    -- Игнорируем, если бегунок стоит на месте
-    if math.abs(velocity) < 15 then return end
-    if tick() - lastClickTime < CLICK_COOLDOWN then return end
-
-    local cursorCenter = currX + (cursor.AbsoluteSize.X / 2)
-    local predictedCenter = cursorCenter + (velocity * LEAD_TIME)
-
-    local greenLeft = green.AbsolutePosition.X
-    local greenWidth = green.AbsoluteSize.X
-    local greenCenter = greenLeft + (greenWidth / 2)
-        
+    return color.G > 0.45 and color.G > (color.R * 1.25) and color.G > (color.B
